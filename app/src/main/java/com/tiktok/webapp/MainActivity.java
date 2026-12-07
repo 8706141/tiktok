@@ -32,6 +32,39 @@ public class MainActivity extends Activity {
     private static final String MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
 
+    // 页面清理脚本：注入后自动移除 TikTok 网页自己弹出的“打开 TikTok”提示弹窗，
+    // 并顺带隐藏“获取金币”“打开应用”等浮层。全程仅在客户端 DOM 上做移除，不改动网页结构。
+    private static final String PAGE_CLEANER_JS =
+            "(function(){" +
+            "if(window.__ttShellClean){return;}window.__ttShellClean=true;" +
+            "var MODAL_KEYS=['获得完整的应用体验','在应用中观看更多视频','打开 TikTok','Open TikTok','Open in app'];" +
+            "var CHIP_KEYS=['获取金币','打开应用'];" +
+            "function hit(el,keys){if(!el||!el.textContent){return false;}var t=el.textContent;" +
+            "for(var i=0;i<keys.length;i++){if(t.indexOf(keys[i])!==-1){return true;}}return false;}" +
+            "function removeModal(){var nodes=document.querySelectorAll('div,section,article,aside');" +
+            "for(var i=0;i<nodes.length;i++){var el=nodes[i];" +
+            "if(!hit(el,MODAL_KEYS)){continue;}" +
+            "if(el.querySelectorAll('button,a').length>4){continue;}" +
+            "var node=el,target=el;" +
+            "for(var k=0;k<6&&node;k++){var st=window.getComputedStyle(node);" +
+            "if(st&&(st.position==='fixed'||st.position==='absolute')&&node.offsetHeight>200){target=node;break;}node=node.parentElement;}" +
+            "try{target.style.display='none';if(target.parentNode){target.parentNode.removeChild(target);}}catch(e){}return true;}" +
+            "return false;}" +
+            "function hideChips(){var all=document.querySelectorAll('div,span,a');" +
+            "for(var i=0;i<all.length;i++){var el=all[i];" +
+            "var t=(el.textContent||'').replace(/\\s+/g,'');" +
+            "if(!t||t.length>12){continue;}" +
+            "for(var j=0;j<CHIP_KEYS.length;j++){var kk=CHIP_KEYS[j].replace(/\\s+/g,'');" +
+            "if(t.indexOf(kk)!==-1){try{el.style.display='none';}catch(e){}}}}}" +
+            "function sweep(){try{removeModal();hideChips();}catch(e){}}" +
+            "var pending=false;" +
+            "function schedule(){if(pending){return;}pending=true;setTimeout(function(){pending=false;sweep();},200);}" +
+            "function start(){sweep();" +
+            "try{new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}" +
+            "setInterval(sweep,1500);}" +
+            "if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',start);}else{start();}" +
+            "})();";
+
     private WebView webView;
     private ProgressBar progressBar;
 
@@ -101,6 +134,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 progressBar.setVisibility(View.GONE);
+                injectPageCleaner();
             }
 
             @Override
@@ -127,6 +161,17 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+    }
+
+    /**
+     * 每次页面加载完成后注入清理脚本，移除 TikTok 网页自带的“打开 TikTok”弹窗。
+     * 脚本内部有防重复标记，重复注入无副作用（SPA 客户端跳转时也不会重复挂监听）。
+     */
+    private void injectPageCleaner() {
+        if (webView == null) {
+            return;
+        }
+        webView.evaluateJavascript(PAGE_CLEANER_JS, null);
     }
 
     /**
