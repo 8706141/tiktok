@@ -32,6 +32,10 @@ public class MainActivity extends Activity {
     private static final String MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
 
+    // 登录/授权页面改用桌面版 Chrome UA：不含 Android/Mobile/wv 特征，用于绕过 Google 对 WebView 的拦截
+    private static final String DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
     // 页面清理脚本：注入后自动移除 TikTok 网页自己弹出的“打开 TikTok”提示弹窗，
     // 并顺带隐藏“获取金币”“打开应用”等浮层。全程仅在客户端 DOM 上做移除，不改动网页结构。
     private static final String PAGE_CLEANER_JS =
@@ -125,12 +129,14 @@ public class MainActivity extends Activity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                syncUserAgent(view, request.getUrl().toString());
                 return handleUrl(request.getUrl());
             }
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 progressBar.setVisibility(View.VISIBLE);
+                syncUserAgent(view, url);
             }
 
             @Override
@@ -189,7 +195,8 @@ public class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setSupportMultipleWindows(true);
-        s.setUserAgentString(MOBILE_UA);
+        // 弹窗基本都用于登录/授权，默认用桌面版 UA（见 syncUserAgent 说明）
+        s.setUserAgentString(DESKTOP_UA);
         popup.setBackgroundColor(0xFFFFFFFF);
 
         CookieManager cm = CookieManager.getInstance();
@@ -199,6 +206,7 @@ public class MainActivity extends Activity {
         popup.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                syncUserAgent(view, request.getUrl().toString());
                 return handleUrl(request.getUrl());
             }
         });
@@ -221,6 +229,18 @@ public class MainActivity extends Activity {
             }
             popup.destroy();
         }
+    }
+
+    /**
+     * 登录/授权相关页面改用桌面版 Chrome UA：Google 会拦截带 Android/WebView 特征的 UA，
+     * 换成桌面 UA 是目前最可能绕过其检测、让谷歌登录在 App 内渲染的办法；
+     * 普通页面仍用移动端 UA，保持竖屏沉浸式浏览。Cookie 共享，登录态可带回主页面。
+     */
+    private void syncUserAgent(WebView target, String url) {
+        if (target == null) {
+            return;
+        }
+        target.getSettings().setUserAgentString(isAuthPage(url) ? DESKTOP_UA : MOBILE_UA);
     }
 
     /**
