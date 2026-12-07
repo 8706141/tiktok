@@ -67,27 +67,29 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private ProgressBar progressBar;
+    private FrameLayout rootView;
+    private WebView popupWebView;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF000000);
+        rootView = new FrameLayout(this);
+        rootView.setBackgroundColor(0xFF000000);
 
         webView = new WebView(this);
-        root.addView(webView, new FrameLayout.LayoutParams(
+        rootView.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
         progressBar.setVisibility(View.GONE);
         int barHeight = (int) (2 * getResources().getDisplayMetrics().density);
-        root.addView(progressBar, new FrameLayout.LayoutParams(
+        rootView.addView(progressBar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, barHeight));
 
-        setContentView(root);
+        setContentView(rootView);
 
         configureWebView();
         enterImmersive();
@@ -134,7 +136,10 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 progressBar.setVisibility(View.GONE);
-                injectPageCleaner();
+                // 登录/注册/授权类页面不注入清理脚本，避免误伤登录表单
+                if (!isAuthPage(url)) {
+                    injectPageCleaner();
+                }
             }
 
             @Override
@@ -154,13 +159,81 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
-                // 让 window.open / target=_blank 在当前 WebView 内打开，避免登录等流程中断
+                // 关键修复：window.open / target=_blank 必须用“独立的 WebView”承载。
+                // 之前把弹窗复用到了主 WebView，会把登录弹窗强行塞进当前页面，导致流程错乱、自动跳转。
+                WebView popup = createPopupWebView();
+                popupWebView = popup;
+                rootView.addView(popup, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                popup.requestFocus();
                 WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
-                transport.setWebView(webView);
+                transport.setWebView(popup);
                 resultMsg.sendToTarget();
                 return true;
             }
         });
+    }
+
+    /**
+     * 为 window.open / target=_blank 弹窗创建独立的 WebView。
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private WebView createPopupWebView() {
+        WebView popup = new WebView(this);
+        WebSettings s = popup.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setLoadWithOverviewMode(true);
+        s.setUseWideViewPort(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
+        s.setSupportMultipleWindows(true);
+        s.setUserAgentString(MOBILE_UA);
+        popup.setBackgroundColor(0xFFFFFFFF);
+
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        cm.setAcceptThirdPartyCookies(popup, true);
+
+        popup.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return handleUrl(request.getUrl());
+            }
+        });
+
+        popup.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onCloseWindow(WebView window) {
+                // 弹窗内部调用 window.close() 时（登录完成后常见），关闭并销毁该弹窗
+                removePopup(window);
+            }
+        });
+        return popup;
+    }
+
+    private void removePopup(WebView popup) {
+        if (popup != null) {
+            popupWebView = null;
+            if (rootView != null) {
+                rootView.removeView(popup);
+            }
+            popup.destroy();
+        }
+    }
+
+    /**
+     * 登录 / 注册 / 授权类页面不注入清理脚本，避免误伤登录表单。
+     */
+    private boolean isAuthPage(String url) {
+        if (url == null) {
+            return false;
+        }
+        String u = url.toLowerCase();
+        return u.contains("/login") || u.contains("/signup") || u.contains("passport")
+                || u.contains("/oauth") || u.contains("accounts.google")
+                || u.contains("appleid.apple.com");
     }
 
     /**
@@ -250,6 +323,15 @@ public class MainActivity extends Activity {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
+        // 有登录弹窗时，返回键优先作用于弹窗
+        if (popupWebView != null) {
+            if (popupWebView.canGoBack()) {
+                popupWebView.goBack();
+            } else {
+                removePopup(popupWebView);
+            }
+            return;
+        }
         if (webView != null && webView.canGoBack()) {
             webView.goBack();
         } else {
@@ -259,6 +341,10 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (popupWebView != null) {
+            popupWebView.destroy();
+            popupWebView = null;
+        }
         if (webView != null) {
             webView.destroy();
             webView = null;
